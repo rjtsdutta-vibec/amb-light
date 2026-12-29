@@ -24,12 +24,23 @@ input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
   <button id="connect">Connect</button>
   <button id="on">On</button>
   <button id="off">Off</button>
+  <button id="bye">Disconnect</button>
 </div>
 
 <canvas id="wheel" width="280" height="280" aria-label="Colour wheel"></canvas>
 
 <label for="bri">Brightness <span id="briText">100</span>%</label>
 <input id="bri" type="range" min="1" max="100" value="100">
+
+<h2>Built-in modes</h2>
+<div class="row">
+  <button id="prev">Previous</button>
+  <label>Mode <input id="mode" type="number" min="0" max="255" value="1" style="width:4em;font:inherit;padding:8px"></label>
+  <button id="next">Next</button>
+</div>
+<p></p>
+<label for="spd">Mode speed</label>
+<input id="spd" type="range" min="0" max="100" value="50">
 
 <h2>Palette</h2>
 <div class="row" id="palette"></div>
@@ -60,121 +71,4 @@ function send(bytes) {
   if (!ch) return say('Not connected. Tap Connect.');
   queue = queue.then(async () => {
     const data = new Uint8Array(bytes);
-    if (ch.properties.writeWithoutResponse) await ch.writeValueWithoutResponse(data);
-    else await ch.writeValueWithResponse(data);
-    await wait(30);
-  }).catch(e => say('Send failed: ' + e.message));
-  return queue;
-}
-
-async function connect() {
-  if (!navigator.bluetooth) return say('Open this page in Chrome over https.');
-  try {
-    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [uuid('fff0')] });
-    device.addEventListener('gattserverdisconnected', () => { ch = null; say('Disconnected. Tap Connect.'); });
-    say('Connecting…');
-    const server = await device.gatt.connect();
-    ch = await (await server.getPrimaryService(uuid('fff0'))).getCharacteristic(uuid('fff3'));
-    say('Connected to ' + device.name);
-  } catch (e) { say('Could not connect: ' + e.message); }
-}
-
-const power = on => send(on ? [0x7E,7,4,0xFF,1,1,2,1,0xEF] : [0x7E,7,4,0,1,0,2,1,0xEF]);
-const sendColour = () => send([0x7E,7,5,3,...order(colour),0x10,0xEF]);
-const sendBright = () => send([0x7E,4,1,+$('bri').value,1,0xFF,2,1,0xEF]);
-const toHex = c => '#' + c.map(v => v.toString(16).padStart(2,'0')).join('');
-const fromHex = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
-function setColour(c) {
-  colour = c;
-  document.documentElement.style.setProperty('--c', toHex(c));
-}
-
-// Limit dragging to about 10 commands a second, always sending the last value
-function throttle(fn) {
-  let timer;
-  return () => { if (!timer) timer = setTimeout(() => { timer = null; fn(); }, 100); };
-}
-const liveColour = throttle(sendColour);
-$('bri').oninput = (() => { const t = throttle(sendBright); return () => { $('briText').textContent = $('bri').value; t(); }; })();
-
-// Colour wheel: angle is hue, distance from centre is strength
-const g = $('wheel').getContext('2d');
-function rgb(h, s) {
-  return [5,3,1].map(n => { const k = (n + h/60) % 6; return Math.round(255 * (1 - s * Math.max(0, Math.min(k, 4-k, 1)))); });
-}
-const img = g.createImageData(280, 280);
-for (let y = 0; y < 280; y++) for (let x = 0; x < 280; x++) {
-  const dx = x-140, dy = y-140, h = (Math.atan2(dy,dx) * 180/Math.PI + 360) % 360;
-  img.data.set([...rgb(h, Math.min(1, Math.hypot(dx,dy)/140)), 255], (y*280+x)*4);
-}
-g.putImageData(img, 0, 0);
-function pick(e) {
-  const r = $('wheel').getBoundingClientRect();
-  const dx = e.clientX - r.left - r.width/2, dy = e.clientY - r.top - r.height/2;
-  setColour(rgb((Math.atan2(dy,dx) * 180/Math.PI + 360) % 360, Math.min(1, Math.hypot(dx,dy)/(r.width/2))));
-  liveColour();
-}
-$('wheel').onpointerdown = e => { $('wheel').setPointerCapture(e.pointerId); pick(e); };
-$('wheel').onpointermove = e => { if (e.buttons) pick(e); };
-
-// Palette and saved colours
-let saved = [];
-try { saved = JSON.parse(localStorage.getItem('saved')) || []; } catch {}
-const basic = ['#ff0000','#ff5000','#ffc800','#00ff00','#00ffff','#0000ff','#8000ff','#ff0080','#ffffff','#ffa040'];
-function drawPalette() {
-  $('palette').replaceChildren(...[...basic, ...saved].map(h => {
-    const b = document.createElement('button');
-    b.className = 'sw'; b.style.background = h; b.setAttribute('aria-label', 'Colour ' + h);
-    b.onclick = () => { setColour(fromHex(h)); sendColour(); };
-    return b;
-  }));
-}
-$('save').onclick = () => {
-  saved = [...new Set([...saved, toHex(colour)])].slice(-10);
-  try { localStorage.setItem('saved', JSON.stringify(saved)); } catch {}
-  drawPalette();
-};
-
-// Split: a static "scene" of 10 colour points, 5 of each colour
-async function split() {
-  if (!ch) return say('Not connected. Tap Connect.');
-  const a = order(fromHex($('a').value)), b = order(fromHex($('b').value));
-  const nodes = [a,a,a,a,a,b,b,b,b,b];
-  const start = [0x7E,0x32,nodes.length*3,0,0,0,0xFF,0xFF,0xEF];
-  const frames = [];
-  for (let i = 0; i < nodes.length; i += 2) frames.push([0x7E,0x33,...nodes[i],...nodes[i+1],i/2+1]);
-  const end = [0x7E,0x34,0,0,50,0xFF,0xFF,0xFF,0xEF];
-  const sum = [start, ...frames, end].flat().reduce((t, v) => t + v, 0) & 0xFFFF;
-  start[4] = sum >> 8; start[5] = sum & 0xFF;
-  for (const f of [start, ...frames, end]) await send(f);
-  say('Split sent. Check the strip.');
-}
-
-$('connect').onclick = connect;
-$('on').onclick = () => power(true);
-$('off').onclick = () => power(false);
-$('split').onclick = split;
-
-// B: tell the strip the point count first, then send format A
-$('splitB').onclick = async () => {
-  await send([0x7E,7,0x37,10,0,10,1,0,0xEF]);
-  await split();
-};
-
-// C: all 10 points in one long message, 2 bytes per colour
-$('splitC').onclick = async () => {
-  const f = new Array(110).fill(0xFF);
-  f.splice(0, 3, 0x7E, 0x39, 10);
-  for (let i = 0; i < 10; i++) {
-    const [r,g,b] = order(fromHex($(i < 5 ? 'a' : 'b').value));
-    const v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
-    f[3+2*i] = v & 255; f[4+2*i] = v >> 8;
-  }
-  f.splice(103, 7, 0, 0, 50, 10, 0xFF, 0xFF, 0xEF);
-  await send(f);
-  if (ch) say('Split C sent. Check the strip.');
-};
-drawPalette();
-</script>
-</body>
-</html>
+    if
