@@ -41,7 +41,9 @@ input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
 <div class="row">
   <input type="color" id="a" value="#ff0000" aria-label="First colour">
   <input type="color" id="b" value="#0000ff" aria-label="Second colour">
-  <button id="split">Apply split</button>
+  <button id="split">Split A</button>
+  <button id="splitB">Split B</button>
+  <button id="splitC">Split C</button>
 </div>
 
 <script>
@@ -152,6 +154,26 @@ $('connect').onclick = connect;
 $('on').onclick = () => power(true);
 $('off').onclick = () => power(false);
 $('split').onclick = split;
+
+// B: tell the strip the point count first, then send format A
+$('splitB').onclick = async () => {
+  await send([0x7E,7,0x37,10,0,10,1,0,0xEF]);
+  await split();
+};
+
+// C: all 10 points in one long message, 2 bytes per colour
+$('splitC').onclick = async () => {
+  const f = new Array(110).fill(0xFF);
+  f.splice(0, 3, 0x7E, 0x39, 10);
+  for (let i = 0; i < 10; i++) {
+    const [r,g,b] = order(fromHex($(i < 5 ? 'a' : 'b').value));
+    const v = ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+    f[3+2*i] = v & 255; f[4+2*i] = v >> 8;
+  }
+  f.splice(103, 7, 0, 0, 50, 10, 0xFF, 0xFF, 0xEF);
+  await send(f);
+  if (ch) say('Split C sent. Check the strip.');
+};
 drawPalette();
 </script>
 </body>
