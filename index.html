@@ -13,6 +13,7 @@ button{background:var(--panel);color:var(--text);border:1px solid #484260;border
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 canvas{display:block;margin:16px auto;width:280px;height:280px;border-radius:50%;touch-action:none;box-shadow:0 0 48px var(--c)}
 input[type=range]{width:100%;accent-color:var(--c)}
+input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
 .sw{width:44px;height:44px;border-radius:50%;padding:0}
 </style>
 </head>
@@ -31,6 +32,32 @@ input[type=range]{width:100%;accent-color:var(--c)}
 <label for="bri">Brightness <span id="briText">100</span>%</label>
 <input id="bri" type="range" min="1" max="100" value="100">
 
+<h2>White shades</h2>
+<div class="row">
+  <button data-white="#ff9329">Warm</button>
+  <button data-white="#ffd1a3">Soft</button>
+  <button data-white="#ffffff">Neutral</button>
+  <button data-white="#cfe0ff">Cool</button>
+</div>
+
+<h2>Custom effects</h2>
+<p>Keep the app open and the screen on.</p>
+<div class="row">
+  <button data-fx="rainbow">Rainbow</button>
+  <button data-fx="fade">Fade</button>
+  <button data-fx="breathe">Breathe</button>
+  <button data-fx="candle">Candle</button>
+  <button id="stop">Stop</button>
+</div>
+<p></p>
+<div class="row">
+  <span>Fade colours</span>
+  <input type="color" id="a" value="#ff0000" aria-label="First fade colour">
+  <input type="color" id="b" value="#0000ff" aria-label="Second fade colour">
+</div>
+<label for="spd">Effect speed</label>
+<input id="spd" type="range" min="1" max="100" value="30">
+
 <h2>Palette</h2>
 <div class="row" id="palette"></div>
 <p></p>
@@ -39,7 +66,7 @@ input[type=range]{width:100%;accent-color:var(--c)}
 <script>
 const $ = id => document.getElementById(id);
 const uuid = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
-let device, ch, queue = Promise.resolve(), colour = [138, 92, 255];
+let device, ch, fx, lock, queue = Promise.resolve(), colour = [138, 92, 255];
 const say = t => $('status').textContent = t;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // This strip has green and blue swapped
@@ -61,7 +88,7 @@ async function connect() {
   if (!navigator.bluetooth) return say('Open this page in Chrome over https.');
   try {
     device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [uuid('fff0')] });
-    device.addEventListener('gattserverdisconnected', () => { ch = null; say('Disconnected. Tap Connect.'); });
+    device.addEventListener('gattserverdisconnected', () => { stopFx(); ch = null; say('Disconnected. Tap Connect.'); });
     say('Connecting…');
     const server = await device.gatt.connect();
     ch = await (await server.getPrimaryService(uuid('fff0'))).getCharacteristic(uuid('fff3'));
@@ -70,7 +97,7 @@ async function connect() {
 }
 
 const power = on => send(on ? [0x7E,7,4,0xFF,1,1,2,1,0xEF] : [0x7E,7,4,0,1,0,2,1,0xEF]);
-const sendColour = () => send([0x7E,7,5,3,...order(colour),0x10,0xEF]);
+const sendRGB = c => send([0x7E,7,5,3,...order(c),0x10,0xEF]);
 const sendBright = () => send([0x7E,4,1,+$('bri').value,1,0xFF,2,1,0xEF]);
 const toHex = c => '#' + c.map(v => v.toString(16).padStart(2,'0')).join('');
 const fromHex = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
@@ -78,14 +105,50 @@ function setColour(c) {
   colour = c;
   document.documentElement.style.setProperty('--c', toHex(c));
 }
+function choose(hex) {
+  stopFx();
+  setColour(fromHex(hex));
+  sendRGB(colour);
+}
+
+// Effects: the whole strip changes colour together
+function stopFx() {
+  clearInterval(fx);
+  fx = null;
+  lock?.release().catch(() => {});
+  lock = null;
+}
+async function startFx(name) {
+  if (!ch) return say('Not connected. Tap Connect.');
+  stopFx();
+  let t = 0;
+  fx = setInterval(() => {
+    t += $('spd').value / 2000;
+    const wave = (1 - Math.cos(t * 2 * Math.PI)) / 2;
+    let c;
+    if (name === 'rainbow') c = rgb((t * 360) % 360, 1);
+    if (name === 'fade') {
+      const a = fromHex($('a').value), b = fromHex($('b').value);
+      c = a.map((v, i) => Math.round(v + (b[i] - v) * wave));
+    }
+    if (name === 'breathe') c = colour.map(v => Math.round(v * (0.08 + 0.92 * wave)));
+    if (name === 'candle') {
+      const k = 0.55 + Math.random() * 0.45;
+      c = [255, 110, 15].map(v => Math.round(v * k));
+    }
+    sendRGB(c);
+  }, 100);
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+}
 
 // Limit dragging to about 10 commands a second, always sending the last value
 function throttle(fn) {
   let timer;
   return () => { if (!timer) timer = setTimeout(() => { timer = null; fn(); }, 100); };
 }
-const liveColour = throttle(sendColour);
-$('bri').oninput = (() => { const t = throttle(sendBright); return () => { $('briText').textContent = $('bri').value; t(); }; })();
+const liveColour = throttle(() => sendRGB(colour));
+const liveBright = throttle(sendBright);
+$('bri').oninput = () => { $('briText').textContent = $('bri').value; liveBright(); };
 
 // Colour wheel: angle is hue, distance from centre is strength
 const g = $('wheel').getContext('2d');
@@ -99,6 +162,7 @@ for (let y = 0; y < 280; y++) for (let x = 0; x < 280; x++) {
 }
 g.putImageData(img, 0, 0);
 function pick(e) {
+  stopFx();
   const r = $('wheel').getBoundingClientRect();
   const dx = e.clientX - r.left - r.width/2, dy = e.clientY - r.top - r.height/2;
   setColour(rgb((Math.atan2(dy,dx) * 180/Math.PI + 360) % 360, Math.min(1, Math.hypot(dx,dy)/(r.width/2))));
@@ -110,12 +174,12 @@ $('wheel').onpointermove = e => { if (e.buttons) pick(e); };
 // Palette and saved colours
 let saved = [];
 try { saved = JSON.parse(localStorage.getItem('saved')) || []; } catch {}
-const basic = ['#ff0000','#ff5000','#ffc800','#00ff00','#00ffff','#0000ff','#8000ff','#ff0080','#ffffff','#ffa040'];
+const basic = ['#ff0000','#ff5000','#ffc800','#00ff00','#00ffff','#0000ff','#8000ff','#ff0080'];
 function drawPalette() {
   $('palette').replaceChildren(...[...basic, ...saved].map(h => {
     const b = document.createElement('button');
     b.className = 'sw'; b.style.background = h; b.setAttribute('aria-label', 'Colour ' + h);
-    b.onclick = () => { setColour(fromHex(h)); sendColour(); };
+    b.onclick = () => choose(h);
     return b;
   }));
 }
@@ -125,19 +189,21 @@ $('save').onclick = () => {
   drawPalette();
 };
 
-$('connect').onclick = connect;
+document.querySelectorAll('[data-white]').forEach(b => b.onclick = () => choose(b.dataset.white));
+document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => startFx(b.dataset.fx));
+$('stop').onclick = () => { stopFx(); sendRGB(colour); };
 
-// Disconnect, and remove the saved permission where Chrome supports it
+$('connect').onclick = connect;
 $('bye').onclick = async () => {
   if (!device) return say('Nothing to disconnect.');
+  stopFx();
   device.gatt.disconnect();
   try { await device.forget?.(); } catch {}
   ch = null; device = null;
   say('Disconnected.');
 };
-
 $('on').onclick = () => power(true);
-$('off').onclick = () => power(false);
+$('off').onclick = () => { stopFx(); power(false); };
 drawPalette();
 </script>
 </body>
