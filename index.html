@@ -13,7 +13,6 @@ button{background:var(--panel);color:var(--text);border:1px solid #484260;border
 .row{display:flex;gap:8px;flex-wrap:wrap;align-items:center}
 canvas{display:block;margin:16px auto;width:280px;height:280px;border-radius:50%;touch-action:none;box-shadow:0 0 48px var(--c)}
 input[type=range]{width:100%;accent-color:var(--c)}
-input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
 .sw{width:44px;height:44px;border-radius:50%;padding:0}
 </style>
 </head>
@@ -32,30 +31,10 @@ input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
 <label for="bri">Brightness <span id="briText">100</span>%</label>
 <input id="bri" type="range" min="1" max="100" value="100">
 
-<h2>Built-in modes</h2>
-<div class="row">
-  <button id="prev">Previous</button>
-  <label>Mode <input id="mode" type="number" min="0" max="255" value="1" style="width:4em;font:inherit;padding:8px"></label>
-  <button id="next">Next</button>
-</div>
-<p></p>
-<label for="spd">Mode speed</label>
-<input id="spd" type="range" min="0" max="100" value="50">
-
 <h2>Palette</h2>
 <div class="row" id="palette"></div>
 <p></p>
 <button id="save">Save current colour</button>
-
-<h2>Split colour (experimental)</h2>
-<p>Pick two colours. Results depend on your controller.</p>
-<div class="row">
-  <input type="color" id="a" value="#ff0000" aria-label="First colour">
-  <input type="color" id="b" value="#0000ff" aria-label="Second colour">
-  <button id="split">Split A</button>
-  <button id="splitB">Split B</button>
-  <button id="splitC">Split C</button>
-</div>
 
 <script>
 const $ = id => document.getElementById(id);
@@ -71,4 +50,95 @@ function send(bytes) {
   if (!ch) return say('Not connected. Tap Connect.');
   queue = queue.then(async () => {
     const data = new Uint8Array(bytes);
-    if
+    if (ch.properties.writeWithoutResponse) await ch.writeValueWithoutResponse(data);
+    else await ch.writeValueWithResponse(data);
+    await wait(30);
+  }).catch(e => say('Send failed: ' + e.message));
+  return queue;
+}
+
+async function connect() {
+  if (!navigator.bluetooth) return say('Open this page in Chrome over https.');
+  try {
+    device = await navigator.bluetooth.requestDevice({ acceptAllDevices: true, optionalServices: [uuid('fff0')] });
+    device.addEventListener('gattserverdisconnected', () => { ch = null; say('Disconnected. Tap Connect.'); });
+    say('Connecting…');
+    const server = await device.gatt.connect();
+    ch = await (await server.getPrimaryService(uuid('fff0'))).getCharacteristic(uuid('fff3'));
+    say('Connected to ' + device.name);
+  } catch (e) { say('Could not connect: ' + e.message); }
+}
+
+const power = on => send(on ? [0x7E,7,4,0xFF,1,1,2,1,0xEF] : [0x7E,7,4,0,1,0,2,1,0xEF]);
+const sendColour = () => send([0x7E,7,5,3,...order(colour),0x10,0xEF]);
+const sendBright = () => send([0x7E,4,1,+$('bri').value,1,0xFF,2,1,0xEF]);
+const toHex = c => '#' + c.map(v => v.toString(16).padStart(2,'0')).join('');
+const fromHex = h => [1,3,5].map(i => parseInt(h.slice(i, i+2), 16));
+function setColour(c) {
+  colour = c;
+  document.documentElement.style.setProperty('--c', toHex(c));
+}
+
+// Limit dragging to about 10 commands a second, always sending the last value
+function throttle(fn) {
+  let timer;
+  return () => { if (!timer) timer = setTimeout(() => { timer = null; fn(); }, 100); };
+}
+const liveColour = throttle(sendColour);
+$('bri').oninput = (() => { const t = throttle(sendBright); return () => { $('briText').textContent = $('bri').value; t(); }; })();
+
+// Colour wheel: angle is hue, distance from centre is strength
+const g = $('wheel').getContext('2d');
+function rgb(h, s) {
+  return [5,3,1].map(n => { const k = (n + h/60) % 6; return Math.round(255 * (1 - s * Math.max(0, Math.min(k, 4-k, 1)))); });
+}
+const img = g.createImageData(280, 280);
+for (let y = 0; y < 280; y++) for (let x = 0; x < 280; x++) {
+  const dx = x-140, dy = y-140, h = (Math.atan2(dy,dx) * 180/Math.PI + 360) % 360;
+  img.data.set([...rgb(h, Math.min(1, Math.hypot(dx,dy)/140)), 255], (y*280+x)*4);
+}
+g.putImageData(img, 0, 0);
+function pick(e) {
+  const r = $('wheel').getBoundingClientRect();
+  const dx = e.clientX - r.left - r.width/2, dy = e.clientY - r.top - r.height/2;
+  setColour(rgb((Math.atan2(dy,dx) * 180/Math.PI + 360) % 360, Math.min(1, Math.hypot(dx,dy)/(r.width/2))));
+  liveColour();
+}
+$('wheel').onpointerdown = e => { $('wheel').setPointerCapture(e.pointerId); pick(e); };
+$('wheel').onpointermove = e => { if (e.buttons) pick(e); };
+
+// Palette and saved colours
+let saved = [];
+try { saved = JSON.parse(localStorage.getItem('saved')) || []; } catch {}
+const basic = ['#ff0000','#ff5000','#ffc800','#00ff00','#00ffff','#0000ff','#8000ff','#ff0080','#ffffff','#ffa040'];
+function drawPalette() {
+  $('palette').replaceChildren(...[...basic, ...saved].map(h => {
+    const b = document.createElement('button');
+    b.className = 'sw'; b.style.background = h; b.setAttribute('aria-label', 'Colour ' + h);
+    b.onclick = () => { setColour(fromHex(h)); sendColour(); };
+    return b;
+  }));
+}
+$('save').onclick = () => {
+  saved = [...new Set([...saved, toHex(colour)])].slice(-10);
+  try { localStorage.setItem('saved', JSON.stringify(saved)); } catch {}
+  drawPalette();
+};
+
+$('connect').onclick = connect;
+
+// Disconnect, and remove the saved permission where Chrome supports it
+$('bye').onclick = async () => {
+  if (!device) return say('Nothing to disconnect.');
+  device.gatt.disconnect();
+  try { await device.forget?.(); } catch {}
+  ch = null; device = null;
+  say('Disconnected.');
+};
+
+$('on').onclick = () => power(true);
+$('off').onclick = () => power(false);
+drawPalette();
+</script>
+</body>
+</html>
