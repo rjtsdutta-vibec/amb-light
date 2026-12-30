@@ -42,21 +42,25 @@ input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
 
 <h2>Custom effects</h2>
 <p>Keep the app open and the screen on.</p>
-<div class="row">
-  <button data-fx="rainbow">Rainbow</button>
-  <button data-fx="fade">Fade</button>
-  <button data-fx="breathe">Breathe</button>
-  <button data-fx="candle">Candle</button>
-  <button id="stop">Stop</button>
-</div>
+<div class="row" id="effects"></div>
 <p></p>
 <div class="row">
   <span>Fade colours</span>
   <input type="color" id="a" value="#ff0000" aria-label="First fade colour">
   <input type="color" id="b" value="#0000ff" aria-label="Second fade colour">
 </div>
-<label for="spd">Effect speed</label>
+<label for="spd">Custom effect speed</label>
 <input id="spd" type="range" min="1" max="100" value="30">
+
+<h2>Controller effects</h2>
+<div class="row">
+  <button id="prev">Previous</button>
+  <label>No. <input id="mode" type="number" min="0" max="255" value="1" style="width:4em;font:inherit;padding:8px"></label>
+  <button id="next">Next</button>
+</div>
+<p></p>
+<label for="mspd">Controller effect speed</label>
+<input id="mspd" type="range" min="0" max="100" value="50">
 
 <h2>Palette</h2>
 <div class="row" id="palette"></div>
@@ -66,20 +70,19 @@ input[type=color]{width:64px;height:48px;border:0;background:none;padding:0}
 <script>
 const $ = id => document.getElementById(id);
 const uuid = n => `0000${n}-0000-1000-8000-00805f9b34fb`;
-let device, ch, fx, lock, queue = Promise.resolve(), colour = [138, 92, 255];
+let device, ch, lock, run = 0, queue = Promise.resolve(), colour = [138, 92, 255];
 const say = t => $('status').textContent = t;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // This strip has green and blue swapped
 const order = ([r,g,b]) => [r,b,g];
 
-// Writes run one at a time, so Bluetooth never gets two at once
 function send(bytes) {
   if (!ch) return say('Not connected. Tap Connect.');
   queue = queue.then(async () => {
     const data = new Uint8Array(bytes);
     if (ch.properties.writeWithoutResponse) await ch.writeValueWithoutResponse(data);
     else await ch.writeValueWithResponse(data);
-    await wait(30);
+    await wait(20);
   }).catch(e => say('Send failed: ' + e.message));
   return queue;
 }
@@ -111,46 +114,76 @@ function choose(hex) {
   sendRGB(colour);
 }
 
-// Effects: the whole strip changes colour together
+// Custom effects
+const sets = {
+  Sunset: ['#ff2000','#ff7000','#ff0060','#6000a0'],
+  Ocean: ['#0010ff','#00a0ff','#00ffd0','#0050a0'],
+  Forest: ['#00ff20','#408000','#a0d000','#006040'],
+  Aurora: ['#00ff80','#0080ff','#8000ff','#00ffd0'],
+  Lava: ['#ff0000','#ff5000','#800000','#ff2000'],
+  Pastel: ['#ff80a0','#ffc080','#a0ffc0','#a0c0ff']
+};
+const names = ['Rainbow','Fade','Breathe','Candle','Heartbeat','Party',...Object.keys(sets)];
+const mix = (a, b, f) => a.map((v, i) => Math.round(v + (b[i] - v) * f));
+const dim = (c, k) => c.map(v => Math.round(v * k));
+function blend(list, t) {
+  const x = (t % 1) * list.length, i = Math.floor(x), f = x - i;
+  return mix(fromHex(list[i]), fromHex(list[(i+1) % list.length]), f * f * (3 - 2 * f));
+}
 function stopFx() {
-  clearInterval(fx);
-  fx = null;
+  run++;
   lock?.release().catch(() => {});
   lock = null;
 }
 async function startFx(name) {
   if (!ch) return say('Not connected. Tap Connect.');
   stopFx();
-  let t = 0;
-  fx = setInterval(() => {
-    t += $('spd').value / 2000;
+  const id = run;
+  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+  let t = 0, last = performance.now(), flame = 0.8, target = 0.8;
+  while (id === run && ch) {
+    const now = performance.now();
+    t += (now - last) / 1000 * $('spd').value / 250;
+    last = now;
     const wave = (1 - Math.cos(t * 2 * Math.PI)) / 2;
     let c;
-    if (name === 'rainbow') c = rgb((t * 360) % 360, 1);
-    if (name === 'fade') {
-      const a = fromHex($('a').value), b = fromHex($('b').value);
-      c = a.map((v, i) => Math.round(v + (b[i] - v) * wave));
+    if (name === 'Rainbow') c = rgb((t * 360) % 360, 1);
+    else if (name === 'Fade') c = mix(fromHex($('a').value), fromHex($('b').value), wave);
+    else if (name === 'Breathe') c = dim(colour, 0.05 + 0.95 * wave * wave);
+    else if (name === 'Candle') {
+      if (Math.random() < 0.12) target = 0.5 + Math.random() * 0.5;
+      flame += (target - flame) * 0.2;
+      c = dim([255, 110, 15], flame);
     }
-    if (name === 'breathe') c = colour.map(v => Math.round(v * (0.08 + 0.92 * wave)));
-    if (name === 'candle') {
-      const k = 0.55 + Math.random() * 0.45;
-      c = [255, 110, 15].map(v => Math.round(v * k));
+    else if (name === 'Heartbeat') {
+      const p = (t * 3) % 1;
+      const beat = Math.exp(-(((p - 0.15) * 14) ** 2)) + Math.exp(-(((p - 0.4) * 14) ** 2));
+      c = dim([255, 0, 20], 0.08 + 0.92 * Math.min(1, beat));
     }
-    sendRGB(c);
-  }, 100);
-  try { lock = await navigator.wakeLock?.request('screen'); } catch {}
+    else if (name === 'Party') c = rgb((Math.floor(t * 6) * 137) % 360, 1);
+    else c = blend(sets[name], t);
+    await sendRGB(c);
+    await wait(10);
+  }
 }
 
-// Limit dragging to about 10 commands a second, always sending the last value
+// Controller effects
+function playMode(step) {
+  stopFx();
+  const n = Math.max(0, Math.min(255, (+$('mode').value || 0) + step));
+  $('mode').value = n;
+  send([0x7E,7,3,n,6,0xFF,0xFF,0,0xEF]);
+}
+
 function throttle(fn) {
   let timer;
-  return () => { if (!timer) timer = setTimeout(() => { timer = null; fn(); }, 100); };
+  return () => { if (!timer) timer = setTimeout(() => { timer = null; fn(); }, 80); };
 }
 const liveColour = throttle(() => sendRGB(colour));
 const liveBright = throttle(sendBright);
 $('bri').oninput = () => { $('briText').textContent = $('bri').value; liveBright(); };
 
-// Colour wheel: angle is hue, distance from centre is strength
+// Colour wheel
 const g = $('wheel').getContext('2d');
 function rgb(h, s) {
   return [5,3,1].map(n => { const k = (n + h/60) % 6; return Math.round(255 * (1 - s * Math.max(0, Math.min(k, 4-k, 1)))); });
@@ -171,7 +204,7 @@ function pick(e) {
 $('wheel').onpointerdown = e => { $('wheel').setPointerCapture(e.pointerId); pick(e); };
 $('wheel').onpointermove = e => { if (e.buttons) pick(e); };
 
-// Palette and saved colours
+// Palette
 let saved = [];
 try { saved = JSON.parse(localStorage.getItem('saved')) || []; } catch {}
 const basic = ['#ff0000','#ff5000','#ffc800','#00ff00','#00ffff','#0000ff','#8000ff','#ff0080'];
@@ -189,10 +222,18 @@ $('save').onclick = () => {
   drawPalette();
 };
 
+// Buttons
+$('effects').replaceChildren(...[...names, 'Stop'].map(n => {
+  const b = document.createElement('button');
+  b.textContent = n;
+  b.onclick = () => { if (n === 'Stop') { stopFx(); sendRGB(colour); } else startFx(n); };
+  return b;
+}));
 document.querySelectorAll('[data-white]').forEach(b => b.onclick = () => choose(b.dataset.white));
-document.querySelectorAll('[data-fx]').forEach(b => b.onclick = () => startFx(b.dataset.fx));
-$('stop').onclick = () => { stopFx(); sendRGB(colour); };
-
+$('prev').onclick = () => playMode(-1);
+$('next').onclick = () => playMode(1);
+$('mode').onchange = () => playMode(0);
+$('mspd').onchange = () => send([0x7E,7,2,+$('mspd').value,0xFF,0xFF,0xFF,0,0xEF]);
 $('connect').onclick = connect;
 $('bye').onclick = async () => {
   if (!device) return say('Nothing to disconnect.');
