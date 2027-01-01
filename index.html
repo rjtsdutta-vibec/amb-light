@@ -74,7 +74,7 @@ let device, ch, lock, run = 0, queue = Promise.resolve(), colour = [138, 92, 255
 const say = t => $('status').textContent = t;
 const wait = ms => new Promise(r => setTimeout(r, ms));
 // This strip has green and blue swapped
-const order = ([r,g,b]) => [r,b,g];
+const order = ([r,g,b]) => [r,g,b];
 
 function send(bytes) {
   if (!ch) return say('Not connected. Tap Connect.');
